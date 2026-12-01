@@ -2,8 +2,10 @@
 const express = require('express');
 const router = express.Router();
 const markazController = require('../controllers/markazController');
+const authSupplier = require('../middleware/authSupplier');
 
-// 🟢 AUTH BYPASSED FOR FAST COOLDOWN-FREE SCRAPING (JUST LIKE SERVER 2)
+// 🔒 Protect all Markaz routes with verified Supplier JWT
+router.use(authSupplier);
 
 router.post('/scrape', markazController.scrapeMarkaz);
 router.post('/save', markazController.saveProduct);

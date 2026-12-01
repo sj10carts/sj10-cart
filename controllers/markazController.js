@@ -330,17 +330,36 @@ exports.scrapeMarkaz = async (req, res) => {
 
 exports.saveProduct = async (req, res) => {
     const { 
-        title, sku, images, variants, selectedSupplierId, supplierId, supplier_id, 
+        title, sku, images, variants, 
         salePrice, cutPrice, categoryId, description, 
         markaz_product_code
     } = req.body;
     
-    // 🚨 HARDCODED DEFAULT SUPPLIER ID (Agar frontend/token se na mile tou yeh use hogi)
-    const DEFAULT_SUPPLIER_ID = "854ee7de-425b-4057-a8f7-eb310491c6b0";
-    const finalSupplierId = supplierId || supplier_id || selectedSupplierId || req.user?.id || req.supplier?.id || DEFAULT_SUPPLIER_ID;
+    // 🔒 STRICT SUPPLIER ISOLATION (Only from Verified JWT Token)
+    const finalSupplierId = req.supplier?.id;
+    if (!finalSupplierId) {
+        return res.status(401).json({ message: "Unauthorized: Valid supplier login token is required." });
+    }
+
+    let supplierName = "Supplier";
+    try {
+        const [supRows] = await db.suppliers.query(
+            "SELECT id, brand_name, full_name, status FROM suppliers WHERE id = ? LIMIT 1",
+            [finalSupplierId]
+        );
+        if (supRows.length === 0) {
+            return res.status(403).json({ message: "Forbidden: Supplier account not found." });
+        }
+        if (supRows[0].status === 'banned' || supRows[0].status === 'rejected') {
+            return res.status(403).json({ message: `Account is ${supRows[0].status}. Cannot upload products.` });
+        }
+        supplierName = supRows[0].brand_name || supRows[0].full_name || "Supplier";
+    } catch (supErr) {
+        console.warn("⚠️ Supplier check warning:", supErr.message);
+    }
 
     console.log(`\n============================================`);
-    console.log(`🚀 [ORACLE SAVE] STARTING | SKU: ${sku} | Markaz: ${markaz_product_code} | Supplier: ${finalSupplierId}`);
+    console.log(`🚀 [ORACLE SAVE] STARTING | SKU: ${sku} | Markaz: ${markaz_product_code} | Supplier: ${finalSupplierId} (${supplierName})`);
     console.log(`============================================`);
 
     try {
@@ -424,8 +443,8 @@ const slug = `${baseSlug}-${markaz_product_code || Date.now().toString().slice(-
         // Cache clear
         await redis.del("homepage_master_cache_v5"); 
 
-        console.log(`✅ [SUCCESS] Product Saved Globally! SKU: ${sku}`);
-        res.json({ success: true, sku, slug });
+        console.log(`✅ [SUCCESS] Product Saved Globally! SKU: ${sku} | Supplier: ${supplierName}`);
+        res.json({ success: true, sku, slug, title, supplierId: finalSupplierId, supplierName });
 
     } catch (e) {
         console.error(`💥 [FATAL ERROR]:`, e.message);
@@ -434,11 +453,13 @@ const slug = `${baseSlug}-${markaz_product_code || Date.now().toString().slice(-
 };
 // 4. BULK SAVE (ORACLE + BATCH SYNC + DUPE PROTECTION)
 exports.bulkSaveProducts = async (req, res) => {
-    const { products, categoryId, selectedSupplierId, supplierId, supplier_id } = req.body;
+    const { products, categoryId } = req.body;
     
-    // 🚨 HARDCODED DEFAULT SUPPLIER ID
-    const DEFAULT_SUPPLIER_ID = "854ee7de-425b-4057-a8f7-eb310491c6b0";
-    const finalSupplierId = supplierId || supplier_id || selectedSupplierId || req.user?.id || req.supplier?.id || DEFAULT_SUPPLIER_ID;
+    // 🔒 STRICT SUPPLIER ISOLATION (Only from Verified JWT Token)
+    const finalSupplierId = req.supplier?.id;
+    if (!finalSupplierId) {
+        return res.status(401).json({ message: "Unauthorized: Valid supplier login token is required." });
+    }
     
     console.log(`\n============================================`);
     console.log(`🚀 [BULK SAVE] STARTING for ${products.length} Products | Supplier: ${finalSupplierId}`);
@@ -505,8 +526,8 @@ const slug = `${baseSlug}-${markaz_product_code || Date.now().toString().slice(-
             await redis.del("homepage_master_cache_v5");
         }
 
-        console.log(`🏁 [BULK COMPLETE] Saved: ${savedSkus.length} / Total: ${products.length}`);
-        res.json({ success: true, savedCount: savedSkus.length });
+       console.log(`🏁 [BULK COMPLETE] Saved: ${savedSkus.length} / Total: ${products.length}`);
+        res.json({ success: true, savedCount: savedSkus.length, supplierId: finalSupplierId });
 
     } catch (e) {
         console.error(`💥 [Bulk Fatal]:`, e.message);

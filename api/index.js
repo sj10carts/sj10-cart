@@ -50,6 +50,7 @@ app.use(botBlocker);
 const apiLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes window
     max: 500, // Limit each IP to 500 requests per 15 minutes
+    skip: (req) => req.originalUrl.startsWith('/api/markaz'), // 🟢 Auth-protected bulk runs 500-req limit se bypass honge
     message: { error: "Too many requests from this IP, please try again after 15 minutes." },
     standardHeaders: true, // Return rate limit info in the `RateLimit-*` headers
     legacyHeaders: false, // Disable the `X-RateLimit-*` headers
