@@ -8,7 +8,7 @@ const fetchProductsFromOracle = async (productIds) => {
   try {
     const placeholders = uniqueIds.map((_, i) => '$' + (i + 1)).join(',');
     const res = await db.oracle.query(
-      'SELECT id, title, slug, sku, price, discounted_price, image_urls, image_url, supplier_id, package_information, colors, sizes FROM products WHERE id IN (' + placeholders + ')',
+      'SELECT id, title, slug, sku, price, discounted_price, image_urls, image_url, supplier_id, package_information, colors, sizes, status, quantity FROM products WHERE id IN (' + placeholders + ')',
       uniqueIds
     );
     return res.rows || [];
@@ -26,7 +26,7 @@ const fetchVariantsFromOracle = async (variantIds) => {
   try {
     const placeholders = uniqueIds.map((_, i) => '$' + (i + 1)).join(',');
     const res = await db.oracle.query(
-      'SELECT id, price, image_url, custom_color, custom_size FROM variants WHERE id IN (' + placeholders + ')',
+      'SELECT id, product_id, price, image_url, custom_color, custom_size, stock FROM variants WHERE id IN (' + placeholders + ')',
       uniqueIds
     );
     return res.rows || [];
@@ -35,6 +35,21 @@ const fetchVariantsFromOracle = async (variantIds) => {
     return [];
   }
 };
+
+function isProductInStock(product, variant) {
+  if (!product) return { inStock: false, availableStock: 0 };
+  const statusStr = String(product.status || '').toLowerCase().trim();
+  if (statusStr === 'out_of_stock') return { inStock: false, availableStock: 0 };
+
+  const pQty = product.quantity !== null && product.quantity !== undefined ? Number(product.quantity) : 100;
+  if (variant) {
+    const vStock = variant.stock !== null && variant.stock !== undefined ? Number(variant.stock) : pQty;
+    const finalStock = Math.max(0, vStock);
+    return { inStock: finalStock > 0 && pQty > 0, availableStock: finalStock };
+  }
+  const finalStock = Math.max(0, pQty);
+  return { inStock: finalStock > 0, availableStock: finalStock };
+}
 
 exports.getFeesConfig = (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=60');
@@ -104,26 +119,30 @@ exports.getCart = async (req, res) => {
       let finalColor = product && product.colors ? String(product.colors).replace(/[\[\]"]/g, '') : 'Standard';
       let finalSize = product && product.sizes ? String(product.sizes).replace(/[\[\]"]/g, '') : 'Standard';
 
+      let validVariant = null;
       const vId = parsedOptions.variantId ? String(parsedOptions.variantId).trim() : null;
-      if (vId) {
-        const variant = variantMap.get(vId);
-        if (variant) {
-          unitPrice = parseFloat(variant.price || unitPrice);
-          if (variant.image_url) imageUrls = [variant.image_url, ...imageUrls];
-          if (variant.custom_color && variant.custom_color !== 'null') finalColor = variant.custom_color;
-          if (variant.custom_size && variant.custom_size !== 'null') finalSize = variant.custom_size;
+      if (vId && product) {
+        const candidate = variantMap.get(vId);
+        // Verify variant actually belongs to this product!
+        if (candidate && String(candidate.product_id).trim() === String(product.id).trim()) {
+          validVariant = candidate;
+          unitPrice = parseFloat(validVariant.price || unitPrice);
+          if (validVariant.image_url) imageUrls = [validVariant.image_url, ...imageUrls];
+          if (validVariant.custom_color && validVariant.custom_color !== 'null') finalColor = validVariant.custom_color;
+          if (validVariant.custom_size && validVariant.custom_size !== 'null') finalSize = validVariant.custom_size;
         }
       }
 
+      const { inStock, availableStock } = isProductInStock(product, validVariant);
       const deliveryFee = calculateDeliveryFee((product && product.package_information) || '');
       const commission = calculateCommission(unitPrice);
       const supplierId = product && product.supplier_id ? String(product.supplier_id).trim() : null;
       const realBrandName = supplierId ? (supplierMap.get(supplierId) || 'SJ10 Official') : 'SJ10 Official';
-      const itemProfit = parseFloat(item.profit) || 0;
+      const itemProfit = Math.max(0, Math.round(parseFloat(item.profit) || 0));
 
       return {
         cart_item_id: item.id,
-        quantity: item.quantity,
+        quantity: Math.max(1, Math.min(99, parseInt(item.quantity, 10) || 1)),
         product_id: item.product_id,
         slug: (product && product.slug) || null,
         sku: (product && product.sku) || null,
@@ -131,6 +150,10 @@ exports.getCart = async (req, res) => {
         price: unitPrice,
         profit: itemProfit,
         is_resell: Boolean(parsedOptions.is_resell || itemProfit > 0),
+        in_stock: inStock,
+        stock_status: inStock ? 'in_stock' : 'out_of_stock',
+        available_stock: availableStock,
+        package_information: (product && product.package_information) || null,
         image_urls: imageUrls,
         options: {
           ...parsedOptions,
@@ -158,38 +181,75 @@ exports.addItemToCart = async (req, res) => {
   try {
     const userId = req.user.id;
     const { productId, quantity, options, profit } = req.body;
-    if (!productId || !quantity) return res.status(400).json({ message: 'Missing fields' });
+    if (!productId) return res.status(400).json({ message: 'Missing productId' });
 
-    const userProfit = Math.max(0, parseFloat(profit) || 0);
+    const safeQty = Math.max(1, Math.min(99, parseInt(quantity, 10) || 1));
+
     let finalOptions = options;
     if (typeof options === 'string') {
       try { finalOptions = JSON.parse(options); } catch (e) { finalOptions = {}; }
     }
     const optionsObj = finalOptions && typeof finalOptions === 'object' ? { ...finalOptions } : {};
+    const isResellExplicitOff = optionsObj.is_resell === false;
+    const userProfit = isResellExplicitOff ? 0 : Math.max(0, Math.round(parseFloat(profit) || 0));
     if (userProfit > 0) optionsObj.is_resell = true;
+    optionsObj.profit = userProfit;
+
+    // 1. Verify Product & Stock in Oracle DB
+    const prodRes = await db.oracle.query(
+      'SELECT id, title, status, quantity FROM products WHERE id = $1 LIMIT 1',
+      [String(productId).trim()]
+    );
+    if (!prodRes.rows || prodRes.rows.length === 0) {
+      return res.status(404).json({ message: 'Product not found.' });
+    }
+    const product = prodRes.rows[0];
+
+    let variant = null;
+    if (optionsObj.variantId && optionsObj.variantId !== 'null' && optionsObj.variantId !== 'undefined') {
+      const varRes = await db.oracle.query(
+        'SELECT id, product_id, stock FROM variants WHERE id = $1 LIMIT 1',
+        [String(optionsObj.variantId).trim()]
+      );
+      if (!varRes.rows || varRes.rows.length === 0) {
+        return res.status(400).json({ message: 'Selected variant does not exist.' });
+      }
+      variant = varRes.rows[0];
+      if (String(variant.product_id).trim() !== String(product.id).trim()) {
+        return res.status(400).json({ message: 'Invalid variant for this product.' });
+      }
+    }
+
+    const { inStock } = isProductInStock(product, variant);
+    if (!inStock) {
+      return res.status(400).json({
+        code: 'OUT_OF_STOCK',
+        message: 'Sorry, this product is currently out of stock.'
+      });
+    }
 
     const optionsString = JSON.stringify(optionsObj);
     const [existingItems] = await db.carts.query(
       'SELECT * FROM cart WHERE user_id = ? AND product_id = ? AND options = ?',
-      [userId, productId, optionsString]
+      [userId, String(productId).trim(), optionsString]
     );
 
     if (existingItems.length > 0) {
       const item = existingItems[0];
       await db.carts.execute(
-        'UPDATE cart SET quantity = quantity + ?, profit = ? WHERE id = ?',
-        [parseInt(quantity, 10), userProfit, item.id]
+        'UPDATE cart SET quantity = LEAST(99, quantity + ?), profit = ? WHERE id = ?',
+        [safeQty, userProfit, item.id]
       );
     } else {
       await db.carts.execute(
         'INSERT INTO cart (user_id, product_id, quantity, options, profit) VALUES (?, ?, ?, ?, ?)',
-        [userId, productId, parseInt(quantity, 10), optionsString, userProfit]
+        [userId, String(productId).trim(), safeQty, optionsString, userProfit]
       );
     }
-    res.status(200).json({ message: 'Added' });
+    res.status(200).json({ success: true, message: 'Added to bag' });
   } catch (error) {
     console.error('AddToCart Error:', error.message);
-    res.status(500).json({ message: 'Failed to add' });
+    res.status(500).json({ message: 'Failed to add item to bag.' });
   }
 };
 
@@ -212,10 +272,36 @@ exports.updateCartItem = async (req, res) => {
       if (typeof opts === 'string') opts = JSON.parse(opts);
     } catch (e) { opts = {}; }
 
-    const nextQty = quantity !== undefined ? Math.max(1, Math.min(99, parseInt(quantity, 10) || 1)) : existing.quantity;
-    const nextProfit = profit !== undefined ? Math.max(0, parseFloat(profit) || 0) : parseFloat(existing.profit || 0);
+    // Verify stock if updating quantity upwards
+    if (quantity !== undefined) {
+      const prodRes = await db.oracle.query(
+        'SELECT id, status, quantity FROM products WHERE id = $1 LIMIT 1',
+        [String(existing.product_id).trim()]
+      );
+      const product = prodRes.rows && prodRes.rows[0];
+      let variant = null;
+      if (opts.variantId) {
+        const varRes = await db.oracle.query(
+          'SELECT id, product_id, stock FROM variants WHERE id = $1 LIMIT 1',
+          [String(opts.variantId).trim()]
+        );
+        if (varRes.rows && varRes.rows[0] && String(varRes.rows[0].product_id) === String(existing.product_id)) {
+          variant = varRes.rows[0];
+        }
+      }
+      const { inStock } = isProductInStock(product, variant);
+      if (!inStock) {
+        return res.status(400).json({ code: 'OUT_OF_STOCK', message: 'This item is currently out of stock.' });
+      }
+    }
 
-    if (typeof is_resell === 'boolean') opts.is_resell = is_resell;
+    const nextQty = quantity !== undefined ? Math.max(1, Math.min(99, parseInt(quantity, 10) || 1)) : existing.quantity;
+    let nextProfit = profit !== undefined ? Math.max(0, Math.round(parseFloat(profit) || 0)) : Math.max(0, Math.round(parseFloat(existing.profit || 0)));
+
+    if (typeof is_resell === 'boolean') {
+      opts.is_resell = is_resell;
+      if (!is_resell && profit === undefined) nextProfit = 0;
+    }
     if (nextProfit > 0) opts.is_resell = true;
     opts.profit = nextProfit;
 

@@ -92,7 +92,7 @@ exports.getExploreProducts = async (req, res) => {
         const [suppliersRes, ratingsRes, favoritesRes, promotedRes] = await Promise.all([
             db.suppliers.query("SELECT id, verified_status, brand_name FROM suppliers WHERE id IN (?)", [sIds.length ? sIds : [0]]),
             db.reviews.query("SELECT product_id, avg_rating, review_count FROM product_ratings WHERE product_id IN (?)", [pIds.length ? pIds : [0]]),
-            db.db_social ? db.db_social.query("SELECT product_id, COUNT(*) as f_count FROM product_favorites WHERE product_id IN (?) GROUP BY product_id", [pIds.length ? pIds : [0]]) : Promise.resolve([[]]),
+            db.social ? db.social.query("SELECT product_id, COUNT(*) as f_count FROM product_favorites WHERE product_id IN (?) GROUP BY product_id", [pIds.length ? pIds : [0]]) : Promise.resolve([[]]),
             db.inventory.query("SELECT product_id FROM promoted_products WHERE payment_status = 'paid' AND start_date <= NOW() AND end_date >= NOW() AND product_id IN (?)", [pIds.length ? pIds : [0]])
         ]);
 
