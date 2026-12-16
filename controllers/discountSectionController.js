@@ -33,7 +33,7 @@ const fetchProductsFromOracle = async (productIds) => {
         const placeholders = productIds.map((_, i) => `$${i + 1}`).join(',');
         
         const res = await db.oracle.query(
-            `SELECT id, title, slug, price, discounted_price, image_urls, image_url, video_url, supplier_id 
+            `/* V2_DISCOUNT_FIXES */ SELECT id, title, slug, sku, price, discounted_price, image_urls, image_url, video_url, supplier_id 
              FROM products WHERE id IN (${placeholders})`,
             productIds
         );
@@ -53,7 +53,7 @@ exports.getActiveDiscountSections = async (req, res) => {
     try {
         // Fetch active campaigns from TiDB MySQL (Inventory DB)
         const [discounts] = await db.inventory.query(
-            "SELECT id, name FROM discounts WHERE is_active = 1 ORDER BY id DESC"
+            "SELECT * FROM discounts WHERE is_active = 1 ORDER BY id DESC"
         );
 
         if (discounts.length === 0) {
@@ -94,7 +94,9 @@ exports.getActiveDiscountSections = async (req, res) => {
 
                 return {
                     section_id: discount.id,
-                    title: discount.name, 
+                    title: discount.name,
+                    description: discount.description || '',
+                    end_time: discount.expiration || discount.end_time || discount.end_date || null,
                     products: finalProducts
                 };
             }
@@ -122,7 +124,7 @@ exports.getDiscountDetails = async (req, res) => {
         const { id } = req.params;
 
         const [discount] = await db.inventory.query(
-            "SELECT id, name, description FROM discounts WHERE id = ? AND is_active = 1",
+            "SELECT * FROM discounts WHERE id = ? AND is_active = 1",
             [id]
         );
 
@@ -163,9 +165,10 @@ exports.getDiscountDetails = async (req, res) => {
             };
         });
 
-        res.setHeader('Cache-Control', 'CACHE_HEADER');
+        res.setHeader('Cache-Control', CACHE_HEADER);
         res.json({
             ...discount[0],
+            end_time: discount[0].expiration || discount[0].end_time || discount[0].end_date || null,
             products: finalProducts
         });
 

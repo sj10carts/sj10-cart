@@ -26,11 +26,11 @@ exports.getExploreProducts = async (req, res) => {
     try {
         const page = parseInt(req.query.page) || 1;
         const limit = parseInt(req.query.limit) || 40; // Strict 40 per batch as requested
-        const { sort = 'smart_ranking', hasVideo, showVerified, search } = req.query;
+        /* V2_EXPLORE_MAXPRICE */ const { sort = 'smart_ranking', hasVideo, showVerified, search, maxPrice } = req.query;
         const offset = (page - 1) * limit;
 
         // 1. ⚡ CHECK REDIS CACHE (Instant Speed)
-        const cacheKey = `explore_feed_v7_${page}_${limit}_${sort}_${encodeURIComponent(search || '')}_${hasVideo || ''}_${showVerified || ''}`;
+        const cacheKey = `explore_feed_v8_${page}_${limit}_${sort}_${encodeURIComponent(search || '')}_${hasVideo || ''}_${showVerified || ''}_${maxPrice || ''}`;
         const cached = await redis.get(cacheKey);
         if (cached) {
             console.log(`⚡ [REDIS] Serving Explore Feed (Page ${page}) from Cache`);
@@ -51,6 +51,14 @@ exports.getExploreProducts = async (req, res) => {
             sql += ` AND (title ILIKE $${pIndex} OR sku ILIKE $${pIndex} OR description ILIKE $${pIndex})`;
             countSql += ` AND (title ILIKE $${pIndex} OR sku ILIKE $${pIndex} OR description ILIKE $${pIndex})`;
             params.push(searchPattern);
+            pIndex++;
+        }
+
+        // MaxPrice Filter
+        if (maxPrice && !isNaN(parseFloat(maxPrice))) {
+            sql += ` AND COALESCE(discounted_price, price) <= $${pIndex}`;
+            countSql += ` AND COALESCE(discounted_price, price) <= $${pIndex}`;
+            params.push(parseFloat(maxPrice));
             pIndex++;
         }
 
