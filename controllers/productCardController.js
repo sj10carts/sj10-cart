@@ -11,7 +11,7 @@ exports.getProductCards = async (req, res) => {
     const offset = (page - 1) * limit;
     
     // Custom Redis Cache Key per page
-    const cacheKey = `product_cards_v6_p${page}_l${limit}`;
+    const cacheKey = `product_cards_v7_p${page}_l${limit}`;
     const CACHE_HEADER = 'public, max-age=3600, s-maxage=2592000, stale-while-revalidate=86400';
 
     try {
@@ -27,7 +27,7 @@ exports.getProductCards = async (req, res) => {
 
         // 2. 🚨 FETCH DIRECTLY FROM ORACLE
         const sql = `
-            SELECT id, title, slug, sku, price, discounted_price, image_url, image_urls, video_url, supplier_id 
+            SELECT id, title, slug, sku, price, discounted_price, quantity, image_url, image_urls, video_url, supplier_id 
             FROM products 
             WHERE status = 'in_stock'
             ORDER BY created_at DESC 
@@ -107,7 +107,8 @@ exports.getProductCards = async (req, res) => {
                 b: sInfo.brand, 
                 r: rInfo.rating, 
                 rc: rInfo.count, 
-                hv: hasVideo 
+                hv: hasVideo,
+                q: parseInt(p.quantity ?? 0, 10) || 0
             };
         });
 

@@ -441,7 +441,7 @@ const slug = `${baseSlug}-${markaz_product_code || Date.now().toString().slice(-
         await db.suppliers.execute("UPDATE suppliers SET total_products = total_products + 1 WHERE id = ?", [finalSupplierId]).catch(e=>console.log(e.message));
         
         // Cache clear
-        await redis.del("homepage_master_cache_v5"); 
+        await redis.del("homepage_master_cache_v8"); 
 
         console.log(`✅ [SUCCESS] Product Saved Globally! SKU: ${sku} | Supplier: ${supplierName}`);
         res.json({ success: true, sku, slug, title, supplierId: finalSupplierId, supplierName });
@@ -523,7 +523,7 @@ const slug = `${baseSlug}-${markaz_product_code || Date.now().toString().slice(-
         // Update Supplier Total Count & Flush Cache (🚨 Yahan bhi finalSupplierId use hoga)
         if (savedSkus.length > 0) {
             await db.suppliers.execute("UPDATE suppliers SET total_products = total_products + ? WHERE id = ?", [savedSkus.length, finalSupplierId]);
-            await redis.del("homepage_master_cache_v5");
+            await redis.del("homepage_master_cache_v8");
         }
 
        console.log(`🏁 [BULK COMPLETE] Saved: ${savedSkus.length} / Total: ${products.length}`);
@@ -698,7 +698,7 @@ exports.updateSingleProduct = async (req, res) => {
         } catch(e) {}
 
         // D. Flush Redis
-        await redis.del("homepage_master_cache_v5");
+        await redis.del("homepage_master_cache_v8");
 
         res.json({ status: "SUCCESS", title: finalTitle, price: salePrice, stock: calculatedStatus });
 

@@ -30,7 +30,7 @@ exports.getExploreProducts = async (req, res) => {
         const offset = (page - 1) * limit;
 
         // 1. ⚡ CHECK REDIS CACHE (Instant Speed)
-        const cacheKey = `explore_feed_v8_${page}_${limit}_${sort}_${encodeURIComponent(search || '')}_${hasVideo || ''}_${showVerified || ''}_${maxPrice || ''}`;
+        const cacheKey = `explore_feed_v9_${page}_${limit}_${sort}_${encodeURIComponent(search || '')}_${hasVideo || ''}_${showVerified || ''}_${maxPrice || ''}`;
         const cached = await redis.get(cacheKey);
         if (cached) {
             console.log(`⚡ [REDIS] Serving Explore Feed (Page ${page}) from Cache`);
@@ -133,7 +133,8 @@ exports.getExploreProducts = async (req, res) => {
                 favorites: parseInt(favCount),
                 views: parseInt(p.views || 0),
                 hv: (p.video_url && p.video_url.length > 5) || images.some(u => typeof u === 'string' && u.includes('.mp4')),
-                promo: isPromoted
+                promo: isPromoted,
+                q: parseInt(p.quantity ?? 0, 10) || 0
             };
         });
 

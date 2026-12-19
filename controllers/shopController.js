@@ -50,7 +50,7 @@ exports.getSupplierProducts = async (req, res) => {
     const { sort = 'newest', search = '' } = req.query;
 
     // Custom cache key for different pages and search queries
-    const cacheKey = `supplier_products_v5_${id}_p${page}_l${limit}_s${sort}_q${encodeURIComponent(search)}`;
+    const cacheKey = `supplier_products_v6_${id}_p${page}_l${limit}_s${sort}_q${encodeURIComponent(search)}`;
     const CACHE_HEADER = 'public, max-age=3600, s-maxage=2592000, stale-while-revalidate=86400';
 
     try {
@@ -66,7 +66,7 @@ exports.getSupplierProducts = async (req, res) => {
 
         // B. Build Postgres Query (Fast single table access, no shards!)
         let sql = `
-            SELECT id, title, slug, sku, price, discounted_price, image_url, image_urls, video_url, created_at 
+            SELECT id, title, slug, sku, price, discounted_price, quantity, image_url, image_urls, video_url, created_at 
             FROM products 
             WHERE status = 'in_stock' AND supplier_id = $1
         `;
@@ -135,7 +135,8 @@ exports.getSupplierProducts = async (req, res) => {
                 discounted_price: parseFloat(p.discounted_price || p.price || 0),
                 image_urls: imageList,
                 image_url: finalImg,
-                has_video: hasVideo
+                has_video: hasVideo,
+                quantity: parseInt(p.quantity ?? 0, 10) || 0
             };
         });
 

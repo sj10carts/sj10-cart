@@ -20,6 +20,7 @@ const parseProduct = (p, discountName) => {
     p.discounted_price = parseFloat(p.discounted_price || p.price || 0);
     
     p.discount_label = discountName; 
+    p.quantity = parseInt(p.quantity ?? 0, 10) || 0;
     p.has_video = (p.video_url && p.video_url.length > 5) || p.image_urls.some(u => typeof u === 'string' && u.includes('.mp4'));
     
     return p;
@@ -33,7 +34,7 @@ const fetchProductsFromOracle = async (productIds) => {
         const placeholders = productIds.map((_, i) => `$${i + 1}`).join(',');
         
         const res = await db.oracle.query(
-            `/* V2_DISCOUNT_FIXES */ SELECT id, title, slug, sku, price, discounted_price, image_urls, image_url, video_url, supplier_id 
+            `/* V2_DISCOUNT_FIXES */ SELECT id, title, slug, sku, price, discounted_price, quantity, image_urls, image_url, video_url, supplier_id 
              FROM products WHERE id IN (${placeholders})`,
             productIds
         );
@@ -48,7 +49,7 @@ const fetchProductsFromOracle = async (productIds) => {
 // 🔥 1. GET ALL ACTIVE DISCOUNT SECTIONS (Homepage)
 // ======================================================
 exports.getActiveDiscountSections = async (req, res) => {
-    const CACHE_HEADER = 'public, max-age=3600, s-maxage=2592000, stale-while-revalidate=86400';
+    const CACHE_HEADER = 'public, max-age=60, s-maxage=300, stale-while-revalidate=60';
 
     try {
         // Fetch active campaigns from TiDB MySQL (Inventory DB)
@@ -62,7 +63,15 @@ exports.getActiveDiscountSections = async (req, res) => {
         }
 
         // Loop campaigns and fetch products from Oracle
-        const sectionsData = await Promise.all(discounts.map(async (discount) => {
+        const nowMs = Date.now();
+        const activeDiscounts = discounts.filter((d) => {
+            const exp = d.expiration || d.end_time || d.end_date;
+            if (!exp) return true;
+            const dt = new Date(exp).getTime();
+            return Number.isNaN(dt) || dt > nowMs;
+        });
+
+        const sectionsData = await Promise.all(activeDiscounts.map(async (discount) => {
             const [rows] = await db.inventory.query(
                 "SELECT product_id FROM discount_products WHERE discount_id = ? LIMIT 12",
                 [discount.id]
@@ -118,7 +127,7 @@ exports.getActiveDiscountSections = async (req, res) => {
 // 🔥 2. GET SINGLE DISCOUNT PAGE DETAILS (Flash Sales Page)
 // ======================================================
 exports.getDiscountDetails = async (req, res) => {
-    const CACHE_HEADER = 'public, max-age=3600, s-maxage=2592000, stale-while-revalidate=86400';
+    const CACHE_HEADER = 'public, max-age=60, s-maxage=300, stale-while-revalidate=60';
 
     try {
         const { id } = req.params;

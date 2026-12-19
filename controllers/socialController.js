@@ -113,7 +113,10 @@ exports.toggleFollow = async (req, res) => {
         // 🟢 4. SEND REAL-TIME NOTIFICATIONS (Only when following)
         if (isFollowing) {
             // Fetch User & Supplier Profile Info
-            const [userRows] = await db.users.query("SELECT full_name, profile_pic FROM users WHERE id = ?", [userId]);
+            let userRows = [];
+            if (db.users) {
+                [userRows] = await db.users.query("SELECT full_name, profile_pic FROM users WHERE id = ?", [userId]);
+            }
             const [supRows] = await db.suppliers.query("SELECT brand_name, full_name, profile_pic FROM suppliers WHERE id = ?", [supplierId]);
 
             const user = userRows[0] || { full_name: "A Customer", profile_pic: null };
