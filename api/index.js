@@ -9,7 +9,8 @@ const db = require('../config/database');
 // Routes Import
 const cartRoutes = require('../routes/cartRoutes');
 const exploreRoutes = require('../routes/exploreRoutes'); 
-const shopRoutes = require('../routes/shopRoutes'); 
+const shopRoutes = require('../routes/shopRoutes');
+const socialRoutes = require('../routes/socialRoutes'); 
 const discountSectionRoutes = require('../routes/discountSectionRoutes'); 
 const productCardRoutes = require('../routes/productCardRoutes'); 
 const markazRoutes = require('../routes/markazRoutes'); 
@@ -103,7 +104,8 @@ app.use(compression());
 app.use('/api/markaz', markazRoutes); 
 app.use('/api/cart', cartRoutes);
 app.use('/api/explore', exploreRoutes); 
-app.use('/api/shops', shopRoutes); 
+app.use('/api/shops', shopRoutes);
+app.use('/api/social', socialRoutes); 
 app.use('/api/discount-sections', discountSectionRoutes); 
 app.use('/api/products/feed-cards', productCardRoutes); 
 

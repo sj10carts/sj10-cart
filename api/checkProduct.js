@@ -1,8 +1,8 @@
 // checkProduct.js
-const db = require('./config/database');
+const db = require('../config/database');
 const meiliPkg = require('meilisearch');
 
-const MeiliSearch = meiliPkg.Meilisearch || meiliPkg.Meilisearch || meiliPkg.default || meiliPkg;
+const MeiliSearch = meiliPkg.Meilisearch || meiliPkg.MeiliSearch || meiliPkg.default || meiliPkg;
 
 const meiliClient = new MeiliSearch({
     host: 'http://129.159.225.126:7700',
