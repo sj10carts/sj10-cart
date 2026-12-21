@@ -886,8 +886,13 @@ function parseMarkazOfficialHtml(html, url) {
       const size = opts.Size || opts.size || '';
       const vPrice = parseInt(sk.price || salePrice, 10);
       const vOldPrice = parseInt(sk.oldPrice || cutPrice, 10);
-      const vStock = sk.stock !== undefined && sk.stock !== null ? parseInt(sk.stock, 10) : (sk.inStock ? 100 : 0);
-      const vInStock = sk.inStock !== false && sk.status !== 'Inactive' && vStock > 0;
+      const rawNumStock = sk.stock !== undefined && sk.stock !== null ? parseInt(sk.stock, 10) : null;
+      const vInStock = sk.inStock === true
+        ? String(sk.status || 'Active').toLowerCase() !== 'inactive'
+        : (sk.inStock !== false && String(sk.status || 'Active').toLowerCase() !== 'inactive' && (rawNumStock === null || rawNumStock > 0));
+      const vStock = vInStock
+        ? (rawNumStock !== null && rawNumStock > 0 ? Math.min(100, rawNumStock) : 100)
+        : 0;
       variants.push({
         skuCode: sk.skuCode ? String(sk.skuCode) : '',
         color: String(color || '').trim(),
@@ -981,9 +986,9 @@ function parseMarkazOfficialHtml(html, url) {
   const description = cleanMarkazDescription(rawDesc) || 'Premium Quality Product';
 
   const brand = jsonLd?.brand?.name || '';
-  const totalStock = variants.length > 0
-    ? variants.reduce((sum, v) => sum + (v.inStock ? Math.max(1, v.stock) : 0), 0)
-    : (inStock ? 100 : 0);
+  const totalStock = inStock
+    ? (variants.length > 0 ? Math.min(100, variants.reduce((sum, v) => sum + (v.inStock ? Math.max(1, v.stock) : 0), 0) || 100) : 100)
+    : 0;
 
   return {
     title,
