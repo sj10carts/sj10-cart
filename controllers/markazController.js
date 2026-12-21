@@ -744,13 +744,12 @@ exports.internalScrapeMarkaz = async (req, res) => {
     if (response.status >= 500 || !response.data) {
       return res.json({ rateLimited: true, markazStatus: response.status, reason: 'Markaz server HTTP ' + response.status });
     }
-    if (typeof response.data === 'string' && /just a moment|attention required|cf-browser-verification/i.test(response.data)) {
+    const html = String(response.data);
+    if (/just a moment|attention required|cf-browser-verification/i.test(html)) {
       return res.json({ rateLimited: true, markazStatus: 403, reason: 'Cloudflare challenge' });
     }
 
-    const html = response.data;
     const $ = cheerio.load(html);
-
     let title = '';
     let salePrice = 0;
     let originalPrice = 0;
@@ -760,69 +759,63 @@ exports.internalScrapeMarkaz = async (req, res) => {
     let inStock = true;
     let markazCategoryPath = [];
 
-    // 1. Primary extraction from __NEXT_DATA__ JSON (100% accurate gallery & category)
+    // 1. Extract exact price & oldPrice from Next.js App Router RSC payload
+    const unescapedHtml = html.replace(/\\"/g, '"');
+    const rscPriceMatch = unescapedHtml.match(/"price"\s*:\s*(\d{2,7})/);
+    const rscOldMatch = unescapedHtml.match(/"oldPrice"\s*:\s*(\d{2,7})/);
+    if (rscPriceMatch) salePrice = parseInt(rscPriceMatch[1], 10);
+    if (rscOldMatch) originalPrice = parseInt(rscOldMatch[1], 10);
+
+    // Extract product's own gallery images from RSC JSON (urls containing static.markaz.app & markazCodeId)
+    if (markazCodeId) {
+      const codeImgRegex = new RegExp('https://static\\.markaz\\.app/[^"\\s<>]+' + markazCodeId + '[^"\\s<>]+\\.(?:webp|jpg|jpeg|png)', 'gi');
+      const rscImgs = unescapedHtml.match(codeImgRegex) || [];
+      images.push(...rscImgs);
+    }
+
+    // 2. Fallback to __NEXT_DATA__ if present
     try {
       const nextRaw = $('#__NEXT_DATA__').html();
       if (nextRaw) {
         const nextData = JSON.parse(nextRaw);
-        const pageProps = nextData?.props?.pageProps || {};
-        const product = pageProps.product || pageProps.initialData?.product;
+        const product = nextData?.props?.pageProps?.product || nextData?.props?.pageProps?.initialData?.product;
         if (product) {
-          title = product.title || product.name || '';
+          title = product.title || product.name || title;
+          description = product.description || product.longDescription || '';
           const pRaw = parseInt(product.price || 0, 10);
-          const pDisc = parseInt(
-            product.discountedPrice ?? product.discounted_price ?? product.salePrice ??
-            product.sale_price ?? product.finalPrice ?? product.offerPrice ?? product.sellingPrice ?? 0,
-            10
-          );
-          const pOld = parseInt(product.oldPrice || product.originalPrice || product.regularPrice || 0, 10);
+          const pDisc = parseInt(product.discountedPrice ?? product.discounted_price ?? product.salePrice ?? 0, 10);
           if (pDisc > 0 && pDisc < (pRaw || 9999999)) {
             salePrice = pDisc;
-            originalPrice = pOld || pRaw;
-          } else {
+            originalPrice = parseInt(product.oldPrice || pRaw, 10);
+          } else if (pRaw > 0 && !salePrice) {
             salePrice = pRaw;
-            originalPrice = pOld;
-          }
-          description = product.description || product.longDescription || '';
-          if (product.status === 'out_of_stock' || product.quantity === 0 || product.inStock === false) {
-            inStock = false;
+            originalPrice = parseInt(product.oldPrice || 0, 10);
           }
           if (Array.isArray(product.images)) {
-            images = product.images
-              .map((img) => (typeof img === 'string' ? img : img.url || img.src || img.original))
-              .filter((u) => u && u.startsWith('http'));
-          }
-          if (Array.isArray(product.categories)) {
-            markazCategoryPath = product.categories.map((c) => c.name || c).filter(Boolean);
-          } else if (product.categoryName) {
-            markazCategoryPath = [product.categoryName];
+            images.push(...product.images.map((img) => (typeof img === 'string' ? img : img.url || img.src || img.original)).filter((u) => u && u.startsWith('http')));
           }
         }
       }
     } catch (_) {}
 
-    // 2. Breadcrumb extraction from HTML (e.g. Home / Shop / Cosmetics / Bundles)
-    if (markazCategoryPath.length === 0) {
-      const crumbs = [];
-      $('a[href*="/shop/"]').each((_, el) => {
-        const href = $(el).attr('href') || '';
-        const txt = $(el).text().trim();
-        if (
-          txt &&
-          txt.length < 35 &&
-          !['home', 'shop', 'all'].includes(txt.toLowerCase()) &&
-          (href.includes('/home-page/') || href.includes('/category/')) &&
-          !$(el).closest('nav, header, footer').length
-        ) {
-          crumbs.push(txt);
-        }
-      });
-      if (crumbs.length > 0) {
-        markazCategoryPath = [...new Set(crumbs)].slice(0, 3);
+    // 3. Breadcrumb extraction BEFORE stripping nav
+    const crumbs = [];
+    $('a[href*="/shop/"]').each((_, el) => {
+      const href = $(el).attr('href') || '';
+      const txt = $(el).text().trim();
+      if (
+        txt && txt.length < 35 &&
+        !['home', 'shop', 'all'].includes(txt.toLowerCase()) &&
+        (href.includes('/home-page/') || href.includes('/category/')) &&
+        !$(el).closest('nav, header, footer').length
+      ) {
+        crumbs.push(txt);
       }
-    }
+    });
+    if (crumbs.length > 0) markazCategoryPath = [...new Set(crumbs)].slice(0, 3);
 
-    // 3. Remove "Similar products" & "Keep browsing" sections before HTML fallback scanning!
+    // 4. Clean DOM (strip scripts, header, nav, footer & Similar Products)
+    $('script, style, header, nav, footer').remove();
     $('section, div').each((_, el) => {
       const heading = $(el).children('h1, h2, h3, p, div').first().text().trim().toLowerCase();
       if (heading === 'similar products' || heading === 'keep browsing') {
@@ -831,7 +824,6 @@ exports.internalScrapeMarkaz = async (req, res) => {
     });
     $('a[href*="/product/"]').remove();
 
-    // 4. Safe Gallery Images Fallback (ONLY images belonging to this product, NO related cards!)
     if (images.length === 0) {
       if (markazCodeId) {
         $('img').each((_, el) => {
@@ -844,8 +836,7 @@ exports.internalScrapeMarkaz = async (req, res) => {
       if (images.length === 0) {
         const ogImg = $('meta[property="og:image"]').attr('content');
         if (ogImg && ogImg.startsWith('http')) images.push(ogImg);
-
-        $('img').not('footer *, nav *, header *').each((_, el) => {
+        $('img').each((_, el) => {
           const src = $(el).attr('src') || $(el).attr('data-src') || '';
           if (src.startsWith('http') && src.includes('/products/') && !src.includes('logo') && !src.includes('icon')) {
             images.push(src);
@@ -856,43 +847,46 @@ exports.internalScrapeMarkaz = async (req, res) => {
     images = [...new Set(images)].slice(0, 6);
 
     if (!title) title = $('h1').first().text().trim();
-    title = title.replace(/ – Markaz| - Markaz App/gi, '').trim();
+    if (!title) {
+      const ogTitle = $('meta[property="og:title"]').attr('content') || '';
+      title = ogTitle.replace(/—\s*PKR.*$/i, '').replace(/– Markaz| - Markaz App/gi, '').trim();
+    }
+    title = title.replace(/– Markaz| - Markaz App/gi, '').trim();
 
-    const bodyText = $('body').text();
-    const hasDoor = /to pay at your door/i.test(bodyText);
-    const priceSection = hasDoor
-      ? bodyText.split(/to pay at your door/i)[0].slice(-500)
-      : bodyText.slice(0, 3500);
-    const htmlPrices = [...priceSection.matchAll(/(?:PKR|Rs\.?)\s*([\d,]+)/gi)]
-      .map((m) => parseInt(m[1].replace(/,/g, ''), 10))
-      .filter((n) => n >= 50 && n < 500000);
-    if (htmlPrices.length > 0) {
-      const lowestHtmlPrice = Math.min(...htmlPrices);
-      const highestHtmlPrice = Math.max(...htmlPrices);
-      if (!salePrice || (lowestHtmlPrice > 0 && lowestHtmlPrice < salePrice)) {
-        salePrice = lowestHtmlPrice;
-      }
-      if (highestHtmlPrice > salePrice && (!originalPrice || originalPrice < highestHtmlPrice)) {
-        originalPrice = highestHtmlPrice;
-      }
+    const visibleText = $('body').text().replace(/\s+/g, ' ').trim();
+    if (!salePrice) {
+      const pMatch = visibleText.match(/Price\s*(?:Rs\.?|PKR)\s*([\d,]+)/i) || visibleText.match(/(?:Rs\.?|PKR)\s*([\d,]+)/i);
+      if (pMatch) salePrice = parseInt(pMatch[1].replace(/,/g, ''), 10);
+    }
+    if (!originalPrice) {
+      const wasMatch = visibleText.match(/was\s*(?:Rs\.?|PKR)\s*([\d,]+)/i);
+      if (wasMatch) originalPrice = parseInt(wasMatch[1].replace(/,/g, ''), 10);
     }
 
     if (!title || !salePrice) {
-      return res.json({ deletedOnMarkaz: true, inStock: false });
+      return res.json({
+        deletedOnMarkaz: true,
+        inStock: false,
+        markazStatus: response.status,
+        reason: !title ? 'No title on page' : 'No price on page'
+      });
     }
 
     const mainOutOfStockBtn = $('button').filter(function () {
       const t = $(this).text().toLowerCase();
       return t.includes('out of stock') || t.includes('sold out');
     }).length > 0;
-    const buyBtnExists = $('button:contains("Add to bag"), button:contains("Buy now")').length > 0;
-    if (mainOutOfStockBtn || (!buyBtnExists && title)) {
+    const buyBtnExists = $('button').filter(function () {
+      const t = $(this).text().toLowerCase();
+      return t.includes('add to bag') || t.includes('buy now') || t === 'add';
+    }).length > 0;
+    if (mainOutOfStockBtn || (!buyBtnExists && /out of stock|sold out/i.test(visibleText))) {
       inStock = false;
     }
 
     if (!description || description.length < 40) {
       const pTexts = [];
-      $('p, span, div').not('footer *, nav *, header *, script, style, form *').each((_, el) => {
+      $('p, span, div').each((_, el) => {
         const txt = $(el).text().trim();
         if (txt.length > 40 && txt.length < 1500 && !txt.includes('{') && !txt.includes('PKR') && !isBoilerplate(txt)) {
           pTexts.push(txt);
@@ -902,7 +896,7 @@ exports.internalScrapeMarkaz = async (req, res) => {
     }
 
     const specs = [];
-    $('div, p, li, span').not('footer *, nav *, header *').each((_, el) => {
+    $('div, p, li, span').each((_, el) => {
       const txt = $(el).text().trim();
       if (/^(Material|Texture|Skin Types|Color|Product Feature|Package Includes|Volume|Weight|Set Of|Note):\s*.+/i.test(txt) && !isBoilerplate(txt)) {
         specs.push(txt);
@@ -919,7 +913,7 @@ exports.internalScrapeMarkaz = async (req, res) => {
 
     let fColors = [];
     let fSizes = [];
-    $('div, span, label').not('footer *, nav *, header *').each((_, el) => {
+    $('div, span, label').each((_, el) => {
       const txt = $(el).text().trim();
       if (/^(Color|Size)\s*:$/i.test(txt)) {
         $(el).parent().find('button, span').each((__, chip) => {
@@ -947,7 +941,7 @@ exports.internalScrapeMarkaz = async (req, res) => {
     res.json({
       title: toTitleCase(title),
       salePrice,
-      cutPrice: originalPrice || Math.round(salePrice * 1.2),
+      cutPrice: originalPrice > salePrice ? originalPrice : Math.round(salePrice * 1.2),
       images,
       variants,
       description: finalDescription || 'Premium Quality Product',
