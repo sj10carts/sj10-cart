@@ -757,8 +757,20 @@ exports.internalScrapeMarkaz = async (req, res) => {
         const product = pageProps.product || pageProps.initialData?.product;
         if (product) {
           title = product.title || product.name || '';
-          salePrice = parseInt(product.price || 0, 10);
-          originalPrice = parseInt(product.oldPrice || product.originalPrice || 0, 10);
+          const pRaw = parseInt(product.price || 0, 10);
+          const pDisc = parseInt(
+            product.discountedPrice ?? product.discounted_price ?? product.salePrice ??
+            product.sale_price ?? product.finalPrice ?? product.offerPrice ?? product.sellingPrice ?? 0,
+            10
+          );
+          const pOld = parseInt(product.oldPrice || product.originalPrice || product.regularPrice || 0, 10);
+          if (pDisc > 0 && pDisc < (pRaw || 9999999)) {
+            salePrice = pDisc;
+            originalPrice = pOld || pRaw;
+          } else {
+            salePrice = pRaw;
+            originalPrice = pOld;
+          }
           description = product.description || product.longDescription || '';
           if (product.status === 'out_of_stock' || product.quantity === 0 || product.inStock === false) {
             inStock = false;
@@ -834,9 +846,21 @@ exports.internalScrapeMarkaz = async (req, res) => {
     if (!title) title = $('h1').first().text().trim();
     title = title.replace(/ – Markaz| - Markaz App/gi, '').trim();
 
-    if (!salePrice) {
-      const m = $('body').text().match(/(?:PKR|Rs\.?)\s*([\d,]+)/i);
-      if (m) salePrice = parseInt(m[1].replace(/,/g, ''), 10);
+    const bodyText = $('body').text();
+    const doorSplit = bodyText.split(/to pay at your door/i)[0] || bodyText;
+    const priceSection = doorSplit.slice(Math.max(0, doorSplit.length - 500));
+    const htmlPrices = [...priceSection.matchAll(/(?:PKR|Rs\.?)\s*([\d,]+)/gi)]
+      .map((m) => parseInt(m[1].replace(/,/g, ''), 10))
+      .filter((n) => n >= 50 && n < 500000);
+    if (htmlPrices.length > 0) {
+      const lowestHtmlPrice = Math.min(...htmlPrices);
+      const highestHtmlPrice = Math.max(...htmlPrices);
+      if (!salePrice || (lowestHtmlPrice > 0 && lowestHtmlPrice < salePrice)) {
+        salePrice = lowestHtmlPrice;
+      }
+      if (highestHtmlPrice > salePrice && (!originalPrice || originalPrice < highestHtmlPrice)) {
+        originalPrice = highestHtmlPrice;
+      }
     }
 
     if (!title || !salePrice) {
