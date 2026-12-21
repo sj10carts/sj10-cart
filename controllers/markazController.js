@@ -882,8 +882,37 @@ function parseMarkazOfficialHtml(html, url) {
   if (Array.isArray(product?.skuInfo?.skus) && product.skuInfo.skus.length > 0) {
     for (const sk of product.skuInfo.skus) {
       const opts = sk.options || {};
-      const color = opts.Color || opts.color || opts.Colour || opts.colour || '';
-      const size = opts.Size || opts.size || '';
+      let color = '';
+      let size = '';
+      const extraOpts = [];
+      for (const [rawKey, rawVal] of Object.entries(opts)) {
+        const k = String(rawKey || '').toLowerCase().trim();
+        const val = String(rawVal || '').trim();
+        if (!val) continue;
+        if (k.includes('size') && (k.includes('color') || k.includes('colour'))) {
+          const splitParts = val.split(/[-/|]/).map((s) => s.trim()).filter(Boolean);
+          if (splitParts.length >= 2) {
+            if (k.indexOf('size') < k.indexOf('colo')) {
+              if (!size) size = splitParts[0];
+              if (!color) color = splitParts.slice(1).join(' ');
+            } else {
+              if (!color) color = splitParts[0];
+              if (!size) size = splitParts.slice(1).join(' ');
+            }
+          } else {
+            extraOpts.push(val);
+          }
+        } else if (k.includes('color') || k.includes('colour') || k.includes('shade')) {
+          if (!color) color = val;
+        } else if (k.includes('size') || k.includes('capacity') || k.includes('weight') || k.includes('dimension')) {
+          if (!size) size = val;
+        } else {
+          extraOpts.push(val);
+        }
+      }
+      if (!color && !size && extraOpts.length > 0) color = extraOpts.join(' / ');
+      else if (!color && extraOpts.length > 0) color = extraOpts.join(' / ');
+      else if (!size && extraOpts.length > 0) size = extraOpts.join(' / ');
       const vPrice = parseInt(sk.price || salePrice, 10);
       const vOldPrice = parseInt(sk.oldPrice || cutPrice, 10);
       const rawNumStock = sk.stock !== undefined && sk.stock !== null ? parseInt(sk.stock, 10) : null;
