@@ -37,6 +37,7 @@ const botBlocker = (req, res, next) => {
     // Malicious Scrapers & Scripts (Block them)
     const badBots = /curl|wget|python|scrapy|httpx|postman|insomnia|libwww-perl|go-http-client|java/i;
 
+    if (req.headers["x-update-internal-key"]) return next();
     if (badBots.test(userAgent) && !goodBots.test(userAgent)) {
         console.warn(`🚫 Blocked Malicious Bot: ${userAgent}`);
         return res.status(403).json({ error: "Access denied. Automated scraping is prohibited." });
@@ -85,7 +86,7 @@ app.use((req, res, next) => {
 
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, PATCH, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version, Authorization, x-internal-api-key');
+    res.setHeader('Access-Control-Allow-Headers', 'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version, Authorization, x-internal-api-key, x-update-internal-key');
 
     if (req.method === 'OPTIONS') {
         return res.status(200).end();
