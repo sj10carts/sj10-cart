@@ -707,13 +707,307 @@ exports.updateSingleProduct = async (req, res) => {
     }
 };
 
+function extractBalancedJson(text, startIdx) {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = startIdx; i < text.length; i++) {
+    const ch = text[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && inString) {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (inString) continue;
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) return text.slice(startIdx, i + 1);
+    }
+  }
+  return null;
+}
+
+function findEnclosingJsonObject(text, needleIdx) {
+  let depth = 0;
+  let inString = false;
+  for (let i = needleIdx; i >= 0; i--) {
+    const ch = text[i];
+    if (ch === '"' && text[i - 1] !== '\\') inString = !inString;
+    if (inString) continue;
+    if (ch === '}') depth++;
+    else if (ch === '{') {
+      if (depth === 0) {
+        const raw = extractBalancedJson(text, i);
+        if (raw) {
+          try { return JSON.parse(raw); } catch (_) {}
+        }
+        return null;
+      }
+      depth--;
+    }
+  }
+  return null;
+}
+
+function decodeRscStream(html) {
+  const chunks = [];
+  const regex = /self\.__next_f\.push\(\[1,"([\s\S]*?)"\]\)/g;
+  let m;
+  while ((m = regex.exec(html)) !== null) {
+    try {
+      chunks.push(JSON.parse('"' + m[1] + '"'));
+    } catch (_) {
+      chunks.push(m[1].replace(/\\"/g, '"'));
+    }
+  }
+  return chunks.join('\n');
+}
+
+function cleanMarkazDescription(rawDesc) {
+  return String(rawDesc || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/(?:product\s+)?code\s*:\s*[\w\d-]+/gi, '')
+    .replace(/sku\s*:\s*[\w\d-]+/gi, '')
+    .replace(/product\s+id\s*:\s*[\w\d-]+/gi, '')
+    .replace(/\bmarkaz\b/gi, '')
+    .replace(/\n\s*\n\s*\n+/g, '\n\n')
+    .trim();
+}
+
+function parseMarkazOfficialHtml(html, url) {
+  const strHtml = String(html || '');
+  const rsc = decodeRscStream(strHtml);
+  const urlCode = (String(url || '').match(/\/(\d+)(?:\?.*)?$/) || ['', ''])[1];
+
+  // 1. Extract Official Product Object from Next.js RSC Stream
+  let product = null;
+  const prodAnchor = rsc.indexOf('"product":{"_id":');
+  if (prodAnchor >= 0) {
+    const braceIdx = rsc.indexOf('{', prodAnchor + 10);
+    const raw = extractBalancedJson(rsc, braceIdx);
+    if (raw) {
+      try { product = JSON.parse(raw); } catch (_) {}
+    }
+  }
+  if (!product) {
+    const skuInfoAnchor = rsc.indexOf('"skuInfo":{"options":');
+    if (skuInfoAnchor >= 0) {
+      product = findEnclosingJsonObject(rsc, skuInfoAnchor);
+    }
+  }
+
+  // 2. Extract Official JSON-LD Product Schema (contains clean description + category!)
+  let jsonLd = null;
+  const ldTagRegex = /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let lm;
+  while ((lm = ldTagRegex.exec(strHtml)) !== null) {
+    try {
+      const parsed = JSON.parse(lm[1].trim());
+      if (parsed && (parsed['@type'] === 'Product' || (Array.isArray(parsed['@graph']) && parsed['@graph'].some((g) => g['@type'] === 'Product')))) {
+        jsonLd = parsed['@type'] === 'Product' ? parsed : parsed['@graph'].find((g) => g['@type'] === 'Product');
+        break;
+      }
+    } catch (_) {}
+  }
+  if (!jsonLd) {
+    const ldIdx = rsc.indexOf('"@type":"Product"');
+    if (ldIdx >= 0) {
+      jsonLd = findEnclosingJsonObject(rsc, ldIdx);
+    }
+  }
+
+  if (!product && !jsonLd) {
+    return null;
+  }
+
+  const markazCode = String(product?._id || urlCode || '').trim();
+  const title = String(product?.name || jsonLd?.name || '').replace(/– Markaz| - Markaz App/gi, '').trim();
+
+  // Official Selling Price (NEVER takes oldPrice!)
+  const salePrice = parseInt(
+    product?.price ??
+    product?.prePaidPrice ??
+    product?.priceSummary?.min ??
+    jsonLd?.offers?.price ??
+    0,
+    10
+  );
+  const oldPrice = parseInt(
+    product?.oldPrice ??
+    product?.priceSummary?.oldMax ??
+    jsonLd?.offers?.price ??
+    salePrice,
+    10
+  );
+  const cutPrice = oldPrice > salePrice ? oldPrice : Math.round(salePrice * 1.18);
+
+  // Full-resolution Gallery Images ONLY (Zero Similar Products, Zero Thumbnails!)
+  const imgSet = new Set();
+  const addCleanImg = (u) => {
+    if (!u || typeof u !== 'string') return;
+    const clean = u.trim();
+    if (clean.startsWith('http') && !clean.includes('/thumbnails/') && !clean.includes('deliverypartnerlogos')) {
+      imgSet.add(clean);
+    }
+  };
+
+  if (Array.isArray(product?.media)) {
+    product.media.filter((m) => !m.type || m.type === 'image').forEach((m) => addCleanImg(m.url));
+  }
+  if (Array.isArray(jsonLd?.image)) {
+    jsonLd.image.forEach(addCleanImg);
+  } else if (typeof jsonLd?.image === 'string') {
+    addCleanImg(jsonLd.image);
+  }
+  if (Array.isArray(product?.skuInfo?.skus)) {
+    product.skuInfo.skus.forEach((sk) => {
+      if (Array.isArray(sk.media)) {
+        sk.media.filter((m) => !m.type || m.type === 'image').forEach((m) => addCleanImg(m.name || m.url));
+      }
+      addCleanImg(sk.image);
+    });
+  }
+  const images = Array.from(imgSet).slice(0, 6);
+
+  // Official Variants with exact price, stock, inStock & exact image URL
+  const variants = [];
+  if (Array.isArray(product?.skuInfo?.skus) && product.skuInfo.skus.length > 0) {
+    for (const sk of product.skuInfo.skus) {
+      const opts = sk.options || {};
+      const color = opts.Color || opts.color || opts.Colour || opts.colour || '';
+      const size = opts.Size || opts.size || '';
+      const vPrice = parseInt(sk.price || salePrice, 10);
+      const vOldPrice = parseInt(sk.oldPrice || cutPrice, 10);
+      const vStock = sk.stock !== undefined && sk.stock !== null ? parseInt(sk.stock, 10) : (sk.inStock ? 100 : 0);
+      const vInStock = sk.inStock !== false && sk.status !== 'Inactive' && vStock > 0;
+      variants.push({
+        skuCode: sk.skuCode ? String(sk.skuCode) : '',
+        color: String(color || '').trim(),
+        size: String(size || '').trim(),
+        price: vPrice,
+        oldPrice: vOldPrice,
+        stock: vStock,
+        inStock: vInStock,
+        image: sk.image || images[0] || ''
+      });
+    }
+  } else if (Array.isArray(product?.options) && product.options.length > 0) {
+    const colorOpt = product.options.find((o) => /color|colour/i.test(o.name || ''));
+    const sizeOpt = product.options.find((o) => /size/i.test(o.name || ''));
+    const colors = colorOpt?.values || [];
+    const sizes = sizeOpt?.values || [];
+    if (colors.length > 0 && sizes.length > 0) {
+      for (const c of colors) {
+        for (const s of sizes) {
+          variants.push({
+            color: c.value || '',
+            size: s.value || '',
+            price: salePrice,
+            oldPrice: cutPrice,
+            stock: 100,
+            inStock: !c.soldOut && !s.soldOut,
+            image: c.optionImageUrl || images[0] || ''
+          });
+        }
+      }
+    } else if (colors.length > 0) {
+      for (const c of colors) {
+        variants.push({
+          color: c.value || '',
+          size: '',
+          price: salePrice,
+          oldPrice: cutPrice,
+          stock: 100,
+          inStock: !c.soldOut,
+          image: c.optionImageUrl || images[0] || ''
+        });
+      }
+    } else if (sizes.length > 0) {
+      for (const s of sizes) {
+        variants.push({
+          color: '',
+          size: s.value || '',
+          price: salePrice,
+          oldPrice: cutPrice,
+          stock: 100,
+          inStock: !s.soldOut,
+          image: s.optionImageUrl || images[0] || ''
+        });
+      }
+    }
+  }
+
+  // Exact Stock Status
+  let inStock = true;
+  if (product?.status && String(product.status).toLowerCase() !== 'active') {
+    inStock = false;
+  } else if (variants.length > 0) {
+    inStock = variants.some((v) => v.inStock);
+  } else if (jsonLd?.offers?.availability) {
+    inStock = String(jsonLd.offers.availability).toLowerCase().includes('instock');
+  }
+
+  // Exact Category Path (e.g. ["Cosmetics", "Bundles"])
+  const categoryStr = String(jsonLd?.category || product?.productType || '').trim();
+  const markazCategoryPath = categoryStr
+    ? categoryStr.split('>').map((s) => s.trim()).filter(Boolean)
+    : [];
+
+  // Clean Description (keeps all real specs, removes Product Code & Markaz boilerplate)
+  let rawDesc = jsonLd?.description || product?.description || '';
+  if (Array.isArray(product?.attributes) && product.attributes.length > 0) {
+    const specLines = [];
+    for (const attr of product.attributes) {
+      for (const [k, v] of Object.entries(attr || {})) {
+        if (v && String(v).trim() && String(v).toLowerCase() !== 'unbranded') {
+          if (!rawDesc.toLowerCase().includes(String(v).toLowerCase())) {
+            specLines.push(k + ': ' + String(v).trim());
+          }
+        }
+      }
+    }
+    if (specLines.length > 0) {
+      rawDesc = 'Highlights:\n' + specLines.join('\n') + '\n\n' + rawDesc;
+    }
+  }
+  const description = cleanMarkazDescription(rawDesc) || 'Premium Quality Product';
+
+  const brand = jsonLd?.brand?.name || '';
+  const totalStock = variants.length > 0
+    ? variants.reduce((sum, v) => sum + (v.inStock ? Math.max(1, v.stock) : 0), 0)
+    : (inStock ? 100 : 0);
+
+  return {
+    title,
+    salePrice,
+    cutPrice,
+    discount: parseInt(product?.discount || 0, 10),
+    images,
+    variants: variants.length > 0 ? variants : [{ color: '', size: '', price: salePrice, oldPrice: cutPrice, stock: inStock ? 100 : 0, inStock, image: images[0] || '' }],
+    description,
+    markaz_product_code: markazCode,
+    markazCategoryPath,
+    brand,
+    inStock,
+    totalStock,
+    deletedOnMarkaz: false
+  };
+}
+
 exports.internalScrapeMarkaz = async (req, res) => {
   try {
     const { url } = req.body;
     if (!url || !String(url).includes('markaz.app')) {
       return res.status(400).json({ message: 'Valid Markaz URL required' });
     }
-
     const markazCodeId = (String(url).match(/\/(\d+)(?:\?.*)?$/) || ['', ''])[1];
     if (markazCodeId && req.body.mode !== 'updater') {
       const checkMarkaz = await db.oracle.query('SELECT id FROM products WHERE markaz_code = $1 LIMIT 1', [markazCodeId]);
@@ -726,7 +1020,7 @@ exports.internalScrapeMarkaz = async (req, res) => {
     const response = await axios.get(url, {
       headers: {
         'User-Agent': ua,
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        Accept: 'text/html,application/xhtml+xml',
         'Accept-Language': 'en-US,en;q=0.9',
         'Cache-Control': 'no-cache'
       },
@@ -749,207 +1043,17 @@ exports.internalScrapeMarkaz = async (req, res) => {
       return res.json({ rateLimited: true, markazStatus: 403, reason: 'Cloudflare challenge' });
     }
 
-    const $ = cheerio.load(html);
-    let title = '';
-    let salePrice = 0;
-    let originalPrice = 0;
-    let images = [];
-    let variants = [];
-    let description = '';
-    let inStock = true;
-    let markazCategoryPath = [];
-
-    // 1. Extract exact price & oldPrice from Next.js App Router RSC payload
-    const unescapedHtml = html.replace(/\\"/g, '"');
-    const rscPriceMatch = unescapedHtml.match(/"price"\s*:\s*(\d{2,7})/);
-    const rscOldMatch = unescapedHtml.match(/"oldPrice"\s*:\s*(\d{2,7})/);
-    if (rscPriceMatch) salePrice = parseInt(rscPriceMatch[1], 10);
-    if (rscOldMatch) originalPrice = parseInt(rscOldMatch[1], 10);
-
-    // Extract product's own gallery images from RSC JSON (urls containing static.markaz.app & markazCodeId)
-    if (markazCodeId) {
-      const codeImgRegex = new RegExp('https://static\\.markaz\\.app/[^"\\s<>]+' + markazCodeId + '[^"\\s<>]+\\.(?:webp|jpg|jpeg|png)', 'gi');
-      const rscImgs = unescapedHtml.match(codeImgRegex) || [];
-      images.push(...rscImgs);
-    }
-
-    // 2. Fallback to __NEXT_DATA__ if present
-    try {
-      const nextRaw = $('#__NEXT_DATA__').html();
-      if (nextRaw) {
-        const nextData = JSON.parse(nextRaw);
-        const product = nextData?.props?.pageProps?.product || nextData?.props?.pageProps?.initialData?.product;
-        if (product) {
-          title = product.title || product.name || title;
-          description = product.description || product.longDescription || '';
-          const pRaw = parseInt(product.price || 0, 10);
-          const pDisc = parseInt(product.discountedPrice ?? product.discounted_price ?? product.salePrice ?? 0, 10);
-          if (pDisc > 0 && pDisc < (pRaw || 9999999)) {
-            salePrice = pDisc;
-            originalPrice = parseInt(product.oldPrice || pRaw, 10);
-          } else if (pRaw > 0 && !salePrice) {
-            salePrice = pRaw;
-            originalPrice = parseInt(product.oldPrice || 0, 10);
-          }
-          if (Array.isArray(product.images)) {
-            images.push(...product.images.map((img) => (typeof img === 'string' ? img : img.url || img.src || img.original)).filter((u) => u && u.startsWith('http')));
-          }
-        }
-      }
-    } catch (_) {}
-
-    // 3. Breadcrumb extraction BEFORE stripping nav
-    const crumbs = [];
-    $('a[href*="/shop/"]').each((_, el) => {
-      const href = $(el).attr('href') || '';
-      const txt = $(el).text().trim();
-      if (
-        txt && txt.length < 35 &&
-        !['home', 'shop', 'all'].includes(txt.toLowerCase()) &&
-        (href.includes('/home-page/') || href.includes('/category/')) &&
-        !$(el).closest('nav, header, footer').length
-      ) {
-        crumbs.push(txt);
-      }
-    });
-    if (crumbs.length > 0) markazCategoryPath = [...new Set(crumbs)].slice(0, 3);
-
-    // 4. Clean DOM (strip scripts, header, nav, footer & Similar Products)
-    $('script, style, header, nav, footer').remove();
-    $('section, div').each((_, el) => {
-      const heading = $(el).children('h1, h2, h3, p, div').first().text().trim().toLowerCase();
-      if (heading === 'similar products' || heading === 'keep browsing') {
-        $(el).remove();
-      }
-    });
-    $('a[href*="/product/"]').remove();
-
-    if (images.length === 0) {
-      if (markazCodeId) {
-        $('img').each((_, el) => {
-          const src = $(el).attr('src') || $(el).attr('data-src') || '';
-          if (src.startsWith('http') && src.includes(markazCodeId) && !src.includes('logo') && !src.includes('icon')) {
-            images.push(src);
-          }
-        });
-      }
-      if (images.length === 0) {
-        const ogImg = $('meta[property="og:image"]').attr('content');
-        if (ogImg && ogImg.startsWith('http')) images.push(ogImg);
-        $('img').each((_, el) => {
-          const src = $(el).attr('src') || $(el).attr('data-src') || '';
-          if (src.startsWith('http') && src.includes('/products/') && !src.includes('logo') && !src.includes('icon')) {
-            images.push(src);
-          }
-        });
-      }
-    }
-    images = [...new Set(images)].slice(0, 6);
-
-    if (!title) title = $('h1').first().text().trim();
-    if (!title) {
-      const ogTitle = $('meta[property="og:title"]').attr('content') || '';
-      title = ogTitle.replace(/—\s*PKR.*$/i, '').replace(/– Markaz| - Markaz App/gi, '').trim();
-    }
-    title = title.replace(/– Markaz| - Markaz App/gi, '').trim();
-
-    const visibleText = $('body').text().replace(/\s+/g, ' ').trim();
-    if (!salePrice) {
-      const pMatch = visibleText.match(/Price\s*(?:Rs\.?|PKR)\s*([\d,]+)/i) || visibleText.match(/(?:Rs\.?|PKR)\s*([\d,]+)/i);
-      if (pMatch) salePrice = parseInt(pMatch[1].replace(/,/g, ''), 10);
-    }
-    if (!originalPrice) {
-      const wasMatch = visibleText.match(/was\s*(?:Rs\.?|PKR)\s*([\d,]+)/i);
-      if (wasMatch) originalPrice = parseInt(wasMatch[1].replace(/,/g, ''), 10);
-    }
-
-    if (!title || !salePrice) {
+    const parsed = parseMarkazOfficialHtml(html, url);
+    if (!parsed || !parsed.title || !parsed.salePrice) {
       return res.json({
         deletedOnMarkaz: true,
         inStock: false,
         markazStatus: response.status,
-        reason: !title ? 'No title on page' : 'No price on page'
+        reason: 'Product JSON not found on page (may be deleted or wrong slug)'
       });
     }
 
-    const mainOutOfStockBtn = $('button').filter(function () {
-      const t = $(this).text().toLowerCase();
-      return t.includes('out of stock') || t.includes('sold out');
-    }).length > 0;
-    const buyBtnExists = $('button').filter(function () {
-      const t = $(this).text().toLowerCase();
-      return t.includes('add to bag') || t.includes('buy now') || t === 'add';
-    }).length > 0;
-    if (mainOutOfStockBtn || (!buyBtnExists && /out of stock|sold out/i.test(visibleText))) {
-      inStock = false;
-    }
-
-    if (!description || description.length < 40) {
-      const pTexts = [];
-      $('p, span, div').each((_, el) => {
-        const txt = $(el).text().trim();
-        if (txt.length > 40 && txt.length < 1500 && !txt.includes('{') && !txt.includes('PKR') && !isBoilerplate(txt)) {
-          pTexts.push(txt);
-        }
-      });
-      description = pTexts.sort((a, b) => b.length - a.length)[0] || '';
-    }
-
-    const specs = [];
-    $('div, p, li, span').each((_, el) => {
-      const txt = $(el).text().trim();
-      if (/^(Material|Texture|Skin Types|Color|Product Feature|Package Includes|Volume|Weight|Set Of|Note):\s*.+/i.test(txt) && !isBoilerplate(txt)) {
-        specs.push(txt);
-      }
-    });
-
-    let finalDescription = (specs.length > 0 ? 'Highlights:\n' + [...new Set(specs)].join('\n') + '\n\n' : '') + description;
-    finalDescription = finalDescription
-      .replace(/(?:product\s+)?code\s*:\s*[\w\d-]+/gi, '')
-      .replace(/sku\s*:\s*[\w\d-]+/gi, '')
-      .replace(/product\s+id\s*:\s*[\w\d-]+/gi, '')
-      .replace(/\n\s*\n+/g, '\n\n')
-      .trim();
-
-    let fColors = [];
-    let fSizes = [];
-    $('div, span, label').each((_, el) => {
-      const txt = $(el).text().trim();
-      if (/^(Color|Size)\s*:$/i.test(txt)) {
-        $(el).parent().find('button, span').each((__, chip) => {
-          const val = $(chip).text().trim();
-          if (val && val.length < 25 && val !== txt && !val.includes('PKR') && !val.includes('Rs') && val.length > 0) {
-            if (/Color/i.test(txt)) fColors.push(val);
-            else fSizes.push(val);
-          }
-        });
-      }
-    });
-
-    fColors = [...new Set(fColors)];
-    fSizes = [...new Set(fSizes)];
-    if (fColors.length > 0 && fSizes.length > 0) {
-      fColors.forEach((c) => fSizes.forEach((s) => variants.push({ color: c, size: s, price: salePrice })));
-    } else if (fColors.length > 0) {
-      fColors.forEach((c) => variants.push({ color: c, size: '', price: salePrice }));
-    } else if (fSizes.length > 0) {
-      fSizes.forEach((s) => variants.push({ color: '', size: s, price: salePrice }));
-    } else {
-      variants.push({ color: '', size: '', price: salePrice });
-    }
-
-    res.json({
-      title: toTitleCase(title),
-      salePrice,
-      cutPrice: originalPrice > salePrice ? originalPrice : Math.round(salePrice * 1.2),
-      images,
-      variants,
-      description: finalDescription || 'Premium Quality Product',
-      markaz_product_code: markazCodeId,
-      markazCategoryPath,
-      inStock,
-      deletedOnMarkaz: false
-    });
+    res.json(parsed);
   } catch (err) {
     res.status(500).json({ message: 'Internal scrape failed: ' + err.message });
   }
