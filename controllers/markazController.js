@@ -890,7 +890,7 @@ function parseMarkazOfficialHtml(html, url) {
         const val = String(rawVal || '').trim();
         if (!val) continue;
         if (k.includes('size') && (k.includes('color') || k.includes('colour'))) {
-          const splitParts = val.split(/[-/|]/).map((s) => s.trim()).filter(Boolean);
+          const splitParts = val.split(/-(?![^(]*\))|\/|\|/).map((s) => s.trim()).filter(Boolean);
           if (splitParts.length >= 2) {
             if (k.indexOf('size') < k.indexOf('colo')) {
               if (!size) size = splitParts[0];
